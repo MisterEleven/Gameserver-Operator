@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -58,6 +59,10 @@ func (g *gateway) fileHandler(relay *fileRelay, endpoint string) http.HandlerFun
 }
 
 func (relay *fileRelay) forward(w http.ResponseWriter, r *http.Request, target FileTarget, endpoint string) {
+	relay.forwardFile(w, r, target, endpoint, "")
+}
+
+func (relay *fileRelay) forwardFile(w http.ResponseWriter, r *http.Request, target FileTarget, endpoint, disposition string) {
 	const limit int64 = 8 << 20
 	if r.ContentLength > limit || len(r.URL.RawQuery) > 4096 {
 		writeError(w, http.StatusRequestEntityTooLarge, "File request exceeds limits.")
@@ -99,7 +104,11 @@ func (relay *fileRelay) forward(w http.ResponseWriter, r *http.Request, target F
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if media := response.Header.Get("Content-Type"); media != "" {
+	if disposition != "" && response.StatusCode == http.StatusOK {
+		w.Header().Set("Content-Disposition", disposition)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	} else if media := response.Header.Get("Content-Type"); media != "" {
 		w.Header().Set("Content-Type", media)
 	}
 	w.WriteHeader(response.StatusCode)

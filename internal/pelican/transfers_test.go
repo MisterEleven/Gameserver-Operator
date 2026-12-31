@@ -2,11 +2,12 @@ package pelican
 
 import (
 	"bytes"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
+	"path"
 	"testing"
 	"time"
 
@@ -101,8 +102,23 @@ func TestSignedBrowserTransfer(t *testing.T) {
 	upload(up, origin, 409)
 	download(http.MethodHead, down, 200)
 	w := download(http.MethodGet, down, 200)
-	if w.Body.String() != content || !strings.Contains(w.Header().Get("Content-Disposition"), "attachment") {
+	if w.Body.String() != content || w.Header().Get("Content-Type") != "application/octet-stream" || w.Header().Get("Content-Disposition") != `attachment; filename="marker.txt"` {
 		t.Fatal("download bytes or disposition incorrect")
 	}
 	download(http.MethodGet, down, 409)
+}
+
+func TestDownloadDispositionPreservesFilename(t *testing.T) {
+	for _, file := range []string{"/server.properties", "/folder/world backup.tar.gz", "/folder/Über 100%.zip", "/folder/100%' ready.json", "/folder/.env"} {
+		t.Run(file, func(t *testing.T) {
+			header, err := downloadDisposition(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			media, params, err := mime.ParseMediaType(header)
+			if err != nil || media != "attachment" || params["filename"] != path.Base(file) {
+				t.Fatalf("filename changed: %q (%v)", header, err)
+			}
+		})
+	}
 }

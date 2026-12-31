@@ -9,8 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 	"k8s.io/client-go/util/retry"
@@ -172,6 +175,11 @@ func (t *fileTransfers) download(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "Invalid download authorization.")
 		return
 	}
+	disposition, err := downloadDisposition(claims.Path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid download filename.")
+		return
+	}
 	if r.Method == http.MethodGet {
 		if err = t.consume(r, claims, target); err != nil {
 			writeError(w, http.StatusConflict, "Download authorization is no longer usable.")
@@ -182,6 +190,30 @@ func (t *fileTransfers) download(w http.ResponseWriter, r *http.Request) {
 	upstream.Method = http.MethodGet
 	upstream.URL = &url.URL{RawQuery: url.Values{"file": {claims.Path}}.Encode()}
 	upstream.ContentLength = 0
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": path.Base(claims.Path)}))
-	t.relay.forward(w, upstream, target, "/contents")
+	t.relay.forwardFile(w, upstream, target, "/contents", disposition)
+}
+
+func downloadDisposition(file string) (string, error) {
+	name := path.Base(file)
+	if name == "" || name == "." || name == "/" || name == ".." || !utf8.ValidString(name) || strings.ContainsAny(name, "\\") || strings.ContainsFunc(name, unicode.IsControl) {
+		return "", errors.New("invalid attachment name")
+	}
+	fallback := strings.Map(func(r rune) rune {
+		if r > unicode.MaxASCII || r == '%' {
+			return '_'
+		}
+		return r
+	}, name)
+	value := "attachment; filename=" + strconv.Quote(fallback)
+	if fallback != name {
+		// FormatMediaType applies RFC 8187 escaping for non-ASCII names. Also
+		// escape literal percent signs so browsers don't interpret them twice.
+		extended := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+		if _, encoded, ok := strings.Cut(extended, "; filename*="); ok {
+			value += "; filename*=" + encoded
+		} else {
+			value += "; filename*=UTF-8''" + strings.ReplaceAll(url.PathEscape(name), "'", "%27")
+		}
+	}
+	return value, nil
 }
