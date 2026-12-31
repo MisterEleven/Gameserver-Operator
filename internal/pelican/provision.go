@@ -42,7 +42,8 @@ type PilotOptions struct {
 	AdditionalNodePorts []int32
 	// BrowserAudience enables read-only WebSocket status at the Panel's HTTPS node address.
 	BrowserAudience string
-	Logs            LogReader `json:"-"`
+	Commands        CommandRunner `json:"-"`
+	Logs            LogReader     `json:"-"`
 }
 
 func slotName(port int32) string { return fmt.Sprintf("pelican-port-%d", port) }

@@ -52,9 +52,11 @@ func run() error {
 		if err := json.Unmarshal([]byte(raw), &opts); err != nil {
 			return fmt.Errorf("read PELICAN_PROVISIONING JSON: %w", err)
 		}
-		if os.Getenv("PELICAN_CONSOLE_LOGS") == "true" {
+		logs := os.Getenv("PELICAN_CONSOLE_LOGS") == "true"
+		passwordsJSON := os.Getenv("PELICAN_RCON_PASSWORDS")
+		if logs || passwordsJSON != "" {
 			if opts.BrowserAudience == "" {
-				return errors.New("console logs require browser status configuration")
+				return errors.New("console runtime features require browser status configuration")
 			}
 			if err := appsv1.AddToScheme(scheme); err != nil {
 				return err
@@ -62,6 +64,15 @@ func run() error {
 			if err := corev1.AddToScheme(scheme); err != nil {
 				return err
 			}
+		}
+		if passwordsJSON != "" {
+			var passwords map[string]string
+			if err := json.Unmarshal([]byte(passwordsJSON), &passwords); err != nil || len(passwords) == 0 {
+				return errors.New("invalid RCON credential configuration")
+			}
+			opts.Commands = pelican.MinecraftCommands{Client: kube, Passwords: passwords}
+		}
+		if logs {
 			pods, err := typedcore.NewForConfig(cfg)
 			if err != nil {
 				return err

@@ -1,6 +1,7 @@
 package pelican
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,12 @@ import (
 	api "github.com/timofeddern/gameserver/api/v1alpha1"
 )
 
+type testCommands struct{}
+
+func (testCommands) Run(_ context.Context, _ *api.GameServer, command string) (string, error) {
+	return "executed " + command, nil
+}
+
 const testIP = "10.0.0.3"
 const testStorage = "test-storage"
 
@@ -29,7 +36,7 @@ func TestBrowserStatusStream(t *testing.T) {
 	}
 	server := &api.GameServer{ObjectMeta: metav1.ObjectMeta{Name: provisionName, Namespace: testNamespace, Generation: 1, Annotations: map[string]string{panelUUID: pilotID, panelNode: node}}, Spec: api.GameServerSpec{TemplateRef: api.TemplateRef{Name: testTemplate}}, Status: api.GameServerStatus{Phase: api.PhaseReady, ObservedGeneration: 1}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(server).Build()
-	handler, _, err := NewProvisioningGateway(kube, testNamespace, nodeToken, PilotOptions{PanelURL: origin, NodeID: node, EggUUID: pilotID, Template: testTemplate, StorageClass: testStorage, AllocationIP: testIP, NodePort: 32565, BrowserAudience: audience})
+	handler, _, err := NewProvisioningGateway(kube, testNamespace, nodeToken, PilotOptions{PanelURL: origin, NodeID: node, EggUUID: pilotID, Template: testTemplate, StorageClass: testStorage, AllocationIP: testIP, NodePort: 32565, BrowserAudience: audience, Commands: testCommands{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,9 +103,35 @@ func TestBrowserStatusStream(t *testing.T) {
 			if err = conn.WriteJSON(consoleMessage{Event: "set state", Args: []string{actionStop}}); err != nil {
 				t.Fatal(err)
 			}
-			if err = conn.ReadJSON(&msg); err != nil || msg.Event != "daemon error" {
+			if err = conn.ReadJSON(&msg); err != nil || msg.Event != eventError {
 				t.Fatalf("write must be rejected: %v, %+v", err, msg)
 			}
+			assertConsoleCommand(t, conn, claims)
 		})
 	}
+}
+
+func assertConsoleCommand(t *testing.T, conn *websocket.Conn, claims consoleClaims) {
+	t.Helper()
+	var msg consoleMessage
+	if err := conn.WriteJSON(consoleMessage{Event: eventCommand, Args: []string{"list"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.ReadJSON(&msg); err != nil {
+		t.Fatal(err)
+	}
+	if hasWord(claims.Permissions, "*") {
+		if msg.Event != "console output" || len(msg.Args) != 1 || msg.Args[0] != "executed list" {
+			t.Fatalf("owner command: %+v", msg)
+		}
+		if err := conn.WriteJSON(consoleMessage{Event: eventCommand, Args: []string{"op player"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.ReadJSON(&msg); err != nil || msg.Event != eventError {
+			t.Fatalf("unsupported command not rejected: %v %+v", err, msg)
+		}
+	} else if msg.Event != eventError {
+		t.Fatalf("command without permission: %+v", msg)
+	}
+
 }

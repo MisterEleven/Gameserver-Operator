@@ -53,23 +53,23 @@ func controlledBy(obj metav1.Object, parent metav1.Object, kind string) bool {
 	return ref != nil && parent.GetUID() != "" && ref.UID == parent.GetUID() && ref.Name == parent.GetName() && ref.Kind == kind
 }
 
-func (l PodLogs) Recent(ctx context.Context, server *api.GameServer) (LogSnapshot, error) {
-	if l.Client == nil || l.Pods == nil || server.UID == "" || server.Spec.Suspend || !server.DeletionTimestamp.IsZero() {
-		return LogSnapshot{}, errors.New("game logs unavailable")
+func ownedGamePod(ctx context.Context, kube client.Client, server *api.GameServer) (*corev1.Pod, error) {
+	if kube == nil || server.UID == "" || server.Spec.Suspend || !server.DeletionTimestamp.IsZero() {
+		return nil, errors.New("game logs unavailable")
 	}
 	dep := new(appsv1.Deployment)
-	if err := l.Client.Get(ctx, client.ObjectKeyFromObject(server), dep); err != nil {
-		return LogSnapshot{}, err
+	if err := kube.Get(ctx, client.ObjectKeyFromObject(server), dep); err != nil {
+		return nil, err
 	}
 	if !controlledBy(dep, server, "GameServer") || !dep.DeletionTimestamp.IsZero() {
-		return LogSnapshot{}, errors.New("game deployment binding is invalid")
+		return nil, errors.New("game deployment binding is invalid")
 	}
 	pods := new(corev1.PodList)
-	if err := l.Client.List(ctx, pods, client.InNamespace(server.Namespace), client.MatchingLabels{"app.kubernetes.io/name": "gameserver", "app.kubernetes.io/instance": server.Name}, client.Limit(10)); err != nil {
-		return LogSnapshot{}, err
+	if err := kube.List(ctx, pods, client.InNamespace(server.Namespace), client.MatchingLabels{"app.kubernetes.io/name": "gameserver", "app.kubernetes.io/instance": server.Name}, client.Limit(10)); err != nil {
+		return nil, err
 	}
 	if pods.Continue != "" {
-		return LogSnapshot{}, errors.New("too many candidate game pods")
+		return nil, errors.New("too many candidate game pods")
 	}
 	var selected *corev1.Pod
 	for i := range pods.Items {
@@ -79,19 +79,30 @@ func (l PodLogs) Recent(ctx context.Context, server *api.GameServer) (LogSnapsho
 			continue
 		}
 		rs := new(appsv1.ReplicaSet)
-		if err := l.Client.Get(ctx, client.ObjectKey{Namespace: server.Namespace, Name: ref.Name}, rs); err != nil {
-			return LogSnapshot{}, err
+		if err := kube.Get(ctx, client.ObjectKey{Namespace: server.Namespace, Name: ref.Name}, rs); err != nil {
+			return nil, err
 		}
 		if !controlledBy(pod, rs, "ReplicaSet") || !controlledBy(rs, dep, "Deployment") {
 			continue
 		}
 		if selected != nil {
-			return LogSnapshot{}, errors.New("game pods are transitioning")
+			return nil, errors.New("game pods are transitioning")
 		}
 		selected = pod
 	}
 	if selected == nil {
-		return LogSnapshot{}, errors.New("owned running game pod not found")
+		return nil, errors.New("owned running game pod not found")
+	}
+	return selected, nil
+}
+
+func (l PodLogs) Recent(ctx context.Context, server *api.GameServer) (LogSnapshot, error) {
+	if l.Pods == nil {
+		return LogSnapshot{}, errors.New("game log client unavailable")
+	}
+	selected, err := ownedGamePod(ctx, l.Client, server)
+	if err != nil {
+		return LogSnapshot{}, err
 	}
 	lines, limit := int64(50), int64(16*1024)
 	data, err := l.Pods.Pods(server.Namespace).GetLogs(selected.Name, &corev1.PodLogOptions{Container: gameContainer, TailLines: &lines, LimitBytes: &limit, Timestamps: true}).DoRaw(ctx)

@@ -13,8 +13,12 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// consoleStatus is a read-only browser stream. It must never dispatch power or
-// commands until those operations have their own permission and runtime checks.
+const (
+	eventCommand = "send command"
+	eventError   = "daemon error"
+)
+
+// consoleStatus serves browser status and optionally scoped Minecraft commands.
 type consoleStatus struct {
 	gateway          *gateway
 	origin, audience string
@@ -99,10 +103,10 @@ func (c *consoleStatus) serve(w http.ResponseWriter, r *http.Request) {
 	if !sendConsole(conn, "auth success") || !sendConsole(conn, "status", initial) {
 		return
 	}
-	c.stream(ctx, conn, r, id, initial)
+	c.stream(ctx, conn, r, id, initial, claims)
 }
 
-func (c *consoleStatus) stream(ctx context.Context, conn *websocket.Conn, r *http.Request, id, initial string) {
+func (c *consoleStatus) stream(ctx context.Context, conn *websocket.Conn, r *http.Request, id, initial string, claims *consoleClaims) {
 	inbound := make(chan consoleMessage, 1)
 	done := make(chan struct{})
 	go func() {
@@ -130,7 +134,11 @@ func (c *consoleStatus) stream(ctx context.Context, conn *websocket.Conn, r *htt
 		case <-done:
 			return
 		case msg := <-inbound:
-			if msg.Event == "send logs" && c.gateway.provision.opts.Logs != nil {
+			if msg.Event == eventCommand && c.gateway.provision.opts.Commands != nil {
+				if !c.sendGameCommand(ctx, conn, r, id, claims, msg.Args) {
+					return
+				}
+			} else if msg.Event == "send logs" && c.gateway.provision.opts.Logs != nil {
 				if logs == nil {
 					logs = new(LogSnapshot)
 					if !c.sendRecent(ctx, conn, r, id, logs, true) {
@@ -158,10 +166,39 @@ func (c *consoleStatus) stream(ctx context.Context, conn *websocket.Conn, r *htt
 	}
 }
 
+func (c *consoleStatus) sendGameCommand(session context.Context, conn *websocket.Conn, r *http.Request, id string, claims *consoleClaims, args []string) bool {
+	if session.Err() != nil {
+		return false
+	}
+	if len(args) != 1 || (!hasWord(claims.Permissions, "control.console") && !hasWord(claims.Permissions, "*")) {
+		return sendConsole(conn, eventError, "Console command not authorized.")
+	}
+	if !allowedMinecraftCommand(args[0]) {
+		return sendConsole(conn, eventError, "Only list and say are enabled on the Minecraft pilot.")
+	}
+	ctx, cancel := context.WithTimeout(session, 3*time.Second)
+	defer cancel()
+	server, err := c.gateway.server(r.WithContext(ctx), id)
+	if err != nil {
+		return false
+	}
+	result, err := c.gateway.provision.opts.Commands.Run(ctx, server, args[0])
+	if session.Err() != nil {
+		return false
+	}
+	if err != nil || len(result) > 8192 {
+		return sendConsole(conn, eventError, "Minecraft command failed or its result was unavailable.")
+	}
+	if result == "" {
+		return true
+	}
+	return sendConsole(conn, "console output", result)
+}
+
 func handleMessage(conn *websocket.Conn, event string) bool {
 	switch event {
-	case "send logs", "send command", "set state":
-		return sendConsole(conn, "daemon error", "This node provides read-only status; this action is not implemented.")
+	case "send logs", eventCommand, "set state":
+		return sendConsole(conn, eventError, "This node provides read-only status; this action is not implemented.")
 	default:
 		return true
 	}
@@ -179,7 +216,7 @@ func (c *consoleStatus) sendRecent(session context.Context, conn *websocket.Conn
 		return false
 	}
 	if err != nil {
-		return !initial || sendConsole(conn, "daemon error", "Recent game logs are unavailable.")
+		return !initial || sendConsole(conn, eventError, "Recent game logs are unavailable.")
 	}
 	lines := logDelta(*previous, snapshot)
 	*previous = snapshot
