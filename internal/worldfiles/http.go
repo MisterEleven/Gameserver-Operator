@@ -17,6 +17,7 @@ import (
 type entry struct {
 	Name      string    `json:"name"`
 	Modified  time.Time `json:"modified"`
+	Created   time.Time `json:"created"`
 	Mode      string    `json:"mode"`
 	ModeBits  string    `json:"mode_bits"`
 	Size      int64     `json:"size"`
@@ -66,7 +67,7 @@ func (s *Store) listHTTP(w http.ResponseWriter, r *http.Request) {
 		if file.IsDir() {
 			media = "inode/directory"
 		}
-		entries = append(entries, entry{Name: file.Name(), Modified: file.ModTime(), Mode: file.Mode().String(), ModeBits: strconv.FormatUint(uint64(file.Mode().Perm()), 8), Size: file.Size(), Directory: file.IsDir(), File: file.Mode().IsRegular(), MIME: media})
+		entries = append(entries, entry{Name: file.Name(), Modified: file.ModTime(), Created: file.ModTime(), Mode: file.Mode().String(), ModeBits: strconv.FormatUint(uint64(file.Mode().Perm()), 8), Size: file.Size(), Directory: file.IsDir(), File: file.Mode().IsRegular(), MIME: media})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(entries)
