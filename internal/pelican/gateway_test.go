@@ -16,8 +16,10 @@ import (
 )
 
 const (
-	pilotID   = "aabbccdd-1234-1234-1234-aabbccddeeff"
-	nodeToken = "test-token-only-0123456789-0123456789"
+	testNamespace = "pilot"
+	testTemplate  = "minecraft-java"
+	pilotID       = "aabbccdd-1234-1234-1234-aabbccddeeff"
+	nodeToken     = "test-token-only-0123456789-0123456789"
 )
 
 func TestGateway(t *testing.T) {
@@ -25,13 +27,13 @@ func TestGateway(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	server := &api.GameServer{ObjectMeta: metav1.ObjectMeta{Namespace: "pilot", Name: "demo", UID: "pilot-uid", Generation: 2}}
+	server := &api.GameServer{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "demo", UID: "pilot-uid", Generation: 2}}
 	server.Status.Phase = api.PhaseReady
 	server.Status.ObservedGeneration = 1
 	other := server.DeepCopy()
 	other.Namespace = "unrelated"
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(server, other).Build()
-	h, err := NewGateway(kube, "pilot", nodeToken, map[string]Binding{pilotID: {Name: server.Name, UID: server.UID}})
+	h, err := NewGateway(kube, testNamespace, nodeToken, map[string]Binding{pilotID: {Name: server.Name, UID: server.UID}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,7 +42,7 @@ func TestProvisioning(t *testing.T) {
 		t.Fatal(err)
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.GameServer{}).Build()
-	h, p, err := NewProvisioningGateway(kube, "pilot", nodeToken, PilotOptions{PanelURL: panel.URL, NodeID: "pilotNode", EggUUID: egg, Template: "minecraft-java", StorageClass: "test-storage", AllocationIP: "10.0.0.3", NodePort: 32565})
+	h, p, err := NewProvisioningGateway(kube, testNamespace, nodeToken, PilotOptions{PanelURL: panel.URL, NodeID: "pilotNode", EggUUID: egg, Template: testTemplate, StorageClass: testStorage, AllocationIP: testIP, NodePort: 32565})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,11 +65,11 @@ func TestProvisioning(t *testing.T) {
 	post(fmt.Sprintf(`{"uuid":%q,"start_on_completion":true}`, pilotID), 202)
 	post(`{"uuid":"aabbccdd-1234-1234-1234-abcdefabcdef","start_on_completion":true}`, 409)
 	obj := new(api.GameServer)
-	key := client.ObjectKey{Namespace: "pilot", Name: provisionName}
+	key := client.ObjectKey{Namespace: testNamespace, Name: provisionName}
 	if err = kube.Get(t.Context(), key, obj); err != nil {
 		t.Fatal(err)
 	}
-	if obj.Spec.TemplateRef.Name != "minecraft-java" || obj.Spec.Config["version"] != "1.21.1" || obj.Annotations[panelUUID] != pilotID {
+	if obj.Spec.TemplateRef.Name != testTemplate || obj.Spec.Config["version"] != "1.21.1" || obj.Annotations[panelUUID] != pilotID {
 		t.Fatalf("wrong pilot resource: %+v", obj.Spec)
 	}
 	if err = p.report(t.Context()); err != nil || callbacks.Load() != 0 {

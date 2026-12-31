@@ -1,0 +1,160 @@
+package pelican
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/gorilla/websocket"
+)
+
+// consoleStatus is a read-only browser stream. It must never dispatch power or
+// commands until those operations have their own permission and runtime checks.
+type consoleStatus struct {
+	gateway          *gateway
+	origin, audience string
+	slots            chan struct{}
+}
+
+type consoleClaims struct {
+	jwt.RegisteredClaims
+	Server      string   `json:"server_uuid"`
+	User        string   `json:"user_uuid"`
+	Scope       string   `json:"scope"`
+	Permissions []string `json:"permissions"`
+}
+
+type consoleMessage struct {
+	Event string   `json:"event"`
+	Args  []string `json:"args"`
+}
+
+func newConsoleStatus(g *gateway, audience string) (*consoleStatus, error) {
+	u, err := url.Parse(audience)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("browser status requires the exact HTTPS node address as its audience")
+	}
+	return &consoleStatus{gateway: g, origin: strings.TrimSuffix(g.provision.opts.PanelURL, "/"), audience: audience, slots: make(chan struct{}, 32)}, nil
+}
+
+func (c *consoleStatus) authenticate(raw, id string) (*consoleClaims, error) {
+	claims := new(consoleClaims)
+	_, err := jwt.ParseWithClaims(raw, claims, func(*jwt.Token) (any, error) { return []byte(c.gateway.provision.token), nil },
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithIssuer(c.origin), jwt.WithAudience(c.audience), jwt.WithExpirationRequired(), jwt.WithIssuedAt())
+	if err != nil || claims.Server != id || !canonicalUUID.MatchString(claims.User) || claims.IssuedAt == nil || claims.NotBefore == nil || claims.ExpiresAt.Sub(claims.IssuedAt.Time) > 11*time.Minute || !hasWord(strings.Fields(claims.Scope), "websocket") || (!hasWord(claims.Permissions, "websocket.connect") && !hasWord(claims.Permissions, "*")) {
+		return nil, errors.New("invalid browser session credentials")
+	}
+	return claims, nil
+}
+
+func hasWord(items []string, word string) bool {
+	return slices.Contains(items, word)
+}
+
+func (c *consoleStatus) serve(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if r.Header.Get("Origin") != c.origin || !canonicalUUID.MatchString(id) {
+		writeError(w, http.StatusForbidden, "Browser session not allowed.")
+		return
+	}
+	select {
+	case c.slots <- struct{}{}:
+		defer func() { <-c.slots }()
+	default:
+		writeError(w, http.StatusServiceUnavailable, "Browser session limit reached.")
+		return
+	}
+	upgrader := websocket.Upgrader{HandshakeTimeout: 3 * time.Second, CheckOrigin: func(req *http.Request) bool { return req.Header.Get("Origin") == c.origin }}
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	conn.SetReadLimit(8192)
+	if err = conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return
+	}
+	var auth consoleMessage
+	if conn.ReadJSON(&auth) != nil || auth.Event != "auth" || len(auth.Args) != 1 {
+		return
+	}
+	claims, err := c.authenticate(auth.Args[0], id)
+	if err != nil {
+		return
+	}
+	initial, err := c.readState(r, id)
+	if err != nil {
+		return
+	}
+	if err = conn.SetReadDeadline(claims.ExpiresAt.Time); err != nil {
+		return
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), claims.ExpiresAt.Time)
+	defer cancel()
+	if !sendConsole(conn, "auth success") || !sendConsole(conn, "status", initial) {
+		return
+	}
+	inbound := make(chan consoleMessage, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			var msg consoleMessage
+			if conn.ReadJSON(&msg) != nil {
+				return
+			}
+			select {
+			case inbound <- msg:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	last := initial
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case msg := <-inbound:
+			if msg.Event == "send logs" || msg.Event == "send command" || msg.Event == "set state" {
+				if !sendConsole(conn, "daemon error", "This node provides read-only status; this action is not implemented.") {
+					return
+				}
+			}
+		case <-ticker.C:
+			current, err := c.readState(r, id)
+			if err != nil {
+				return
+			}
+			if current != last {
+				if !sendConsole(conn, "status", current) {
+					return
+				}
+				last = current
+			}
+		}
+	}
+}
+
+func (c *consoleStatus) readState(r *http.Request, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	server, err := c.gateway.server(r.WithContext(ctx), id)
+	if err != nil {
+		return "", err
+	}
+	return state(id, server).State, nil
+}
+
+func sendConsole(conn *websocket.Conn, event string, args ...string) bool {
+	return conn.SetWriteDeadline(time.Now().Add(3*time.Second)) == nil && conn.WriteJSON(consoleMessage{Event: event, Args: args}) == nil
+}

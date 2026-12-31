@@ -2,6 +2,7 @@
 package pelican
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,11 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/retry"
@@ -39,6 +43,11 @@ type gateway struct {
 	provision *Provisioner
 }
 
+const (
+	stateRunning = "running"
+	actionStop   = "stop"
+)
+
 var errUnbound = errors.New("server not bound to this node")
 
 // NewGateway exposes a pilot subset; unknown operations are never reported as successful.
@@ -62,6 +71,15 @@ func newGateway(kube client.Client, namespace, token string, bindings map[string
 	}
 	slices.Sort(g.ids)
 
+	var browserMux *http.ServeMux
+	if provision != nil && provision.opts.BrowserAudience != "" {
+		browser, err := newConsoleStatus(&g, provision.opts.BrowserAudience)
+		if err != nil {
+			return nil, err
+		}
+		browserMux = http.NewServeMux()
+		browserMux.HandleFunc("GET /api/servers/{id}/ws", browser.serve)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/system", g.system)
 	mux.HandleFunc("GET /api/servers", g.list)
@@ -73,14 +91,10 @@ func newGateway(kube client.Client, namespace, token string, bindings map[string
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotImplemented, "Operation not supported by the pilot gateway.")
 	})
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/healthz" {
 			w.WriteHeader(http.StatusNoContent)
 			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		if provision != nil {
-			w.Header().Set("User-Agent", "Pelican Wings/v1.0.0 (id:"+provision.nodeID+")")
 		}
 		auth := r.Header.Values("Authorization")
 		if len(auth) != 1 || !strings.HasPrefix(auth[0], "Bearer ") {
@@ -93,6 +107,22 @@ func newGateway(kube client.Client, namespace, token string, bindings map[string
 			return
 		}
 		mux.ServeHTTP(w, r)
+	})
+	// Preserve the protocol headers on timeout responses.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if provision != nil {
+			w.Header().Set("User-Agent", "Pelican Wings/v1.0.0 (id:"+provision.nodeID+")")
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if browserMux != nil {
+			if _, pattern := browserMux.Handler(r); pattern == "GET /api/servers/{id}/ws" {
+				browserMux.ServeHTTP(w, r)
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		handler.ServeHTTP(w, r.WithContext(ctx))
 	}), nil
 }
 
@@ -128,28 +158,42 @@ func (g *gateway) server(r *http.Request, id string) (*api.GameServer, error) {
 type serverState struct {
 	State         string         `json:"state"`
 	Configuration map[string]any `json:"configuration"`
+	Utilization   *utilization   `json:"utilization,omitempty"`
+}
+
+type utilization struct {
+	Uptime int64 `json:"uptime"`
 }
 
 func state(id string, server *api.GameServer) serverState {
-	current := "starting"
+	result := serverState{State: "starting", Configuration: map[string]any{"uuid": id}}
 	if server.Spec.Suspend {
 		// The controller's Stopped phase means scale-down was requested, not that the pod exited.
-		current = "stopping"
+		result.State = "stopping"
 	} else if server.Generation == server.Status.ObservedGeneration && server.Status.Phase == api.PhaseReady {
-		current = "running"
+		result.State = stateRunning
+		// Pelican's card caption formats uptime, not state. Report only elapsed
+		// time since the operator observed readiness, not simulated metrics.
+		ready := meta.FindStatusCondition(server.Status.Conditions, api.ConditionReady)
+		if ready != nil && ready.Status == metav1.ConditionTrue && ready.ObservedGeneration == server.Generation && !ready.LastTransitionTime.IsZero() {
+			if uptime := time.Since(ready.LastTransitionTime.Time).Milliseconds(); uptime > 0 {
+				result.Utilization = &utilization{Uptime: uptime}
+			}
+		}
 	}
-	return serverState{State: current, Configuration: map[string]any{"uuid": id}}
+	return result
 }
 
 func (g *gateway) list(w http.ResponseWriter, r *http.Request) {
 	states := make([]serverState, 0, len(g.ids)+1)
 	if g.provision != nil {
-		server, err := g.provision.lookup(r.Context(), "")
-		if err == nil {
-			states = append(states, state(server.Annotations[panelUUID], server))
-		} else if !apierrors.IsNotFound(err) && !errors.Is(err, errUnbound) {
+		servers, err := g.provision.servers(r.Context())
+		if err != nil {
 			writeBackendError(w, err)
 			return
+		}
+		for _, server := range servers {
+			states = append(states, state(server.Annotations[panelUUID], server))
 		}
 	}
 	for _, id := range g.ids {
@@ -184,7 +228,7 @@ func (g *gateway) power(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid power request.")
 		return
 	}
-	if body.Action != "start" && body.Action != "stop" {
+	if body.Action != "start" && body.Action != actionStop {
 		writeError(w, http.StatusNotImplemented, "Only start and stop are supported.")
 		return
 	}
@@ -193,7 +237,7 @@ func (g *gateway) power(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		suspend := body.Action == "stop"
+		suspend := body.Action == actionStop
 		if server.Spec.Suspend == suspend {
 			return nil
 		}
