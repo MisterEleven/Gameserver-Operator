@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
+	metricsv1 "k8s.io/metrics/pkg/client/clientset/versioned/typed/metrics/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/timofeddern/gameserver/api/v1alpha1"
@@ -53,8 +54,9 @@ func run() error {
 			return fmt.Errorf("read PELICAN_PROVISIONING JSON: %w", err)
 		}
 		logs := os.Getenv("PELICAN_CONSOLE_LOGS") == "true"
+		metrics := os.Getenv("PELICAN_CONSOLE_METRICS") == "true"
 		passwordsJSON := os.Getenv("PELICAN_RCON_PASSWORDS")
-		if logs || passwordsJSON != "" {
+		if logs || metrics || passwordsJSON != "" {
 			if opts.BrowserAudience == "" {
 				return errors.New("console runtime features require browser status configuration")
 			}
@@ -78,6 +80,13 @@ func run() error {
 				return err
 			}
 			opts.Logs = pelican.PodLogs{Client: kube, Pods: pods}
+		}
+		if metrics {
+			source, err := metricsv1.NewForConfig(cfg)
+			if err != nil {
+				return err
+			}
+			opts.Metrics = pelican.PodMetrics{Client: kube, Metrics: source}
 		}
 		var worker *pelican.Provisioner
 		handler, worker, err = pelican.NewProvisioningGateway(kube, namespace, token, opts)

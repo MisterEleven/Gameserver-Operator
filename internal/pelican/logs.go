@@ -16,6 +16,9 @@ import (
 )
 
 const gameContainer = "game"
+const gameAppLabel = "app.kubernetes.io/name"
+const gameAppName = "gameserver"
+const gameInstanceLabel = "app.kubernetes.io/instance"
 
 // LogReader returns a bounded snapshot of a verified game container's logs.
 type LogReader interface {
@@ -65,7 +68,7 @@ func ownedGamePod(ctx context.Context, kube client.Client, server *api.GameServe
 		return nil, errors.New("game deployment binding is invalid")
 	}
 	pods := new(corev1.PodList)
-	if err := kube.List(ctx, pods, client.InNamespace(server.Namespace), client.MatchingLabels{"app.kubernetes.io/name": "gameserver", "app.kubernetes.io/instance": server.Name}, client.Limit(10)); err != nil {
+	if err := kube.List(ctx, pods, client.InNamespace(server.Namespace), client.MatchingLabels{gameAppLabel: gameAppName, gameInstanceLabel: server.Name}, client.Limit(10)); err != nil {
 		return nil, err
 	}
 	if pods.Continue != "" {

@@ -44,6 +44,7 @@ type PilotOptions struct {
 	BrowserAudience string
 	Commands        CommandRunner `json:"-"`
 	Logs            LogReader     `json:"-"`
+	Metrics         MetricsReader `json:"-"`
 }
 
 func slotName(port int32) string { return fmt.Sprintf("pelican-port-%d", port) }

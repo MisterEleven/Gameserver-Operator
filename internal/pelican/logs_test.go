@@ -39,7 +39,7 @@ func TestPodLogsOwnerChain(t *testing.T) {
 	game := &api.GameServer{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "game-server", UID: "game-id"}}
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: game.Name, UID: "deployment-id", OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(game, api.GroupVersion.WithKind("GameServer"))}}}
 	rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "game-replicaset", UID: "replicaset-id", OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))}}}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "game-pod", UID: "pod-id", Labels: map[string]string{"app.kubernetes.io/name": "gameserver", "app.kubernetes.io/instance": game.Name}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: testNamespace, Name: "game-pod", UID: "pod-id", Labels: map[string]string{gameAppLabel: gameAppName, gameInstanceLabel: game.Name}, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	pods, err := typedcore.NewForConfig(&rest.Config{Host: httpAPI.URL})
 	if err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package pelican
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -127,6 +128,7 @@ func (c *consoleStatus) stream(ctx context.Context, conn *websocket.Conn, r *htt
 	defer ticker.Stop()
 	last := initial
 	var logs *LogSnapshot
+	var metrics GameMetrics
 	for {
 		select {
 		case <-ctx.Done():
@@ -159,11 +161,42 @@ func (c *consoleStatus) stream(ctx context.Context, conn *websocket.Conn, r *htt
 				}
 				last = current
 			}
-			if logs != nil && current == stateRunning && !c.sendRecent(ctx, conn, r, id, logs, false) {
-				return
+			if current == stateRunning {
+				if logs != nil && !c.sendRecent(ctx, conn, r, id, logs, false) {
+					return
+				}
+				if !c.sendMetrics(ctx, conn, r, id, &metrics) {
+					return
+				}
 			}
 		}
 	}
+}
+
+func (c *consoleStatus) sendMetrics(session context.Context, conn *websocket.Conn, r *http.Request, id string, previous *GameMetrics) bool {
+	reader := c.gateway.provision.opts.Metrics
+	if reader == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(session, 2*time.Second)
+	defer cancel()
+	server, err := c.gateway.server(r.WithContext(ctx), id)
+	if err != nil {
+		return session.Err() == nil
+	}
+	sample, err := reader.Sample(ctx, server)
+	if session.Err() != nil {
+		return false
+	}
+	if err != nil || !sample.newerThan(*previous) {
+		return true
+	}
+	frame, err := json.Marshal(sample)
+	if err != nil {
+		return true
+	}
+	*previous = sample
+	return sendConsole(conn, "stats", string(frame))
 }
 
 func (c *consoleStatus) sendGameCommand(session context.Context, conn *websocket.Conn, r *http.Request, id string, claims *consoleClaims, args []string) bool {

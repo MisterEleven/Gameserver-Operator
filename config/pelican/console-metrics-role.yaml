@@ -1,0 +1,10 @@
+# Optional: PELICAN_CONSOLE_METRICS=true. Bind in the pilot namespace only.
+# Also requires workload ownership reads (see console-logs-role.yaml).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pelican-console-metrics
+rules:
+  - apiGroups: [metrics.k8s.io]
+    resources: [pods]
+    verbs: [get]
