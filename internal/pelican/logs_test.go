@@ -3,6 +3,7 @@ package pelican
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -21,7 +22,7 @@ func TestPodLogsOwnerChain(t *testing.T) {
 	var requests atomic.Int32
 	httpAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if r.URL.Path != "/api/v1/namespaces/pilot/pods/game-pod/log" || q.Get("container") != gameContainer || q.Get("tailLines") != "50" || q.Get("limitBytes") != "16384" || q.Has("follow") {
+		if r.URL.Path != "/api/v1/namespaces/pilot/pods/game-pod/log" || q.Get("container") != gameContainer || q.Get("tailLines") != "50" || q.Get("limitBytes") != "16384" || q.Has("follow") || !q.Has("timestamps") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -45,9 +46,9 @@ func TestPodLogsOwnerChain(t *testing.T) {
 	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dep, rs, pod).Build()
 	reader := PodLogs{Client: kube, Pods: pods}
-	lines, err := reader.Recent(t.Context(), game)
-	if err != nil || len(lines) != 2 || lines[0] != "ready" || requests.Load() != 1 {
-		t.Fatalf("log snapshot = %v, %v", lines, err)
+	snapshot, err := reader.Recent(t.Context(), game)
+	if err != nil || len(snapshot.Lines) != 2 || snapshot.Lines[0] != "ready" || snapshot.PodUID != "pod-id" || requests.Load() != 1 {
+		t.Fatalf("log snapshot = %v, %v", snapshot, err)
 	}
 	copyGame := game.DeepCopy()
 	copyGame.UID = "other-game"
@@ -60,5 +61,21 @@ func TestPodLogsOwnerChain(t *testing.T) {
 	}
 	if _, err = reader.Recent(t.Context(), game); err == nil || requests.Load() != 1 {
 		t.Fatal("read logs for mismatched ReplicaSet binding")
+	}
+}
+
+func TestRollingLogDelta(t *testing.T) {
+	first := LogSnapshot{PodUID: "old", Lines: []string{"1 first", "2 repeated"}}
+	rolling := LogSnapshot{PodUID: "old", Lines: []string{"2 repeated", "3 repeated"}}
+	if got := logDelta(first, rolling); !slices.Equal(got, []string{"3 repeated"}) {
+		t.Fatalf("rolling delta: %v", got)
+	}
+	if got := logDelta(rolling, rolling); len(got) != 0 {
+		t.Fatalf("replayed an unchanged snapshot: %v", got)
+	}
+	restarted := rolling
+	restarted.PodUID = "new"
+	if got := logDelta(rolling, restarted); !slices.Equal(got, restarted.Lines) {
+		t.Fatalf("new pod output was suppressed: %v", got)
 	}
 }

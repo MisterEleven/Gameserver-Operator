@@ -99,6 +99,10 @@ func (c *consoleStatus) serve(w http.ResponseWriter, r *http.Request) {
 	if !sendConsole(conn, "auth success") || !sendConsole(conn, "status", initial) {
 		return
 	}
+	c.stream(ctx, conn, r, id, initial)
+}
+
+func (c *consoleStatus) stream(ctx context.Context, conn *websocket.Conn, r *http.Request, id, initial string) {
 	inbound := make(chan consoleMessage, 1)
 	done := make(chan struct{})
 	go func() {
@@ -118,6 +122,7 @@ func (c *consoleStatus) serve(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	last := initial
+	var logs *LogSnapshot
 	for {
 		select {
 		case <-ctx.Done():
@@ -125,7 +130,14 @@ func (c *consoleStatus) serve(w http.ResponseWriter, r *http.Request) {
 		case <-done:
 			return
 		case msg := <-inbound:
-			if !c.handleMessage(ctx, conn, r, id, msg.Event) {
+			if msg.Event == "send logs" && c.gateway.provision.opts.Logs != nil {
+				if logs == nil {
+					logs = new(LogSnapshot)
+					if !c.sendRecent(ctx, conn, r, id, logs, true) {
+						return
+					}
+				}
+			} else if !handleMessage(conn, msg.Event) {
 				return
 			}
 		case <-ticker.C:
@@ -139,38 +151,38 @@ func (c *consoleStatus) serve(w http.ResponseWriter, r *http.Request) {
 				}
 				last = current
 			}
+			if logs != nil && current == stateRunning && !c.sendRecent(ctx, conn, r, id, logs, false) {
+				return
+			}
 		}
 	}
 }
 
-func (c *consoleStatus) handleMessage(ctx context.Context, conn *websocket.Conn, r *http.Request, id, event string) bool {
+func handleMessage(conn *websocket.Conn, event string) bool {
 	switch event {
-	case "send logs":
-		if c.gateway.provision.opts.Logs != nil {
-			return c.sendRecent(ctx, conn, r, id)
-		}
-		fallthrough
-	case "send command", "set state":
+	case "send logs", "send command", "set state":
 		return sendConsole(conn, "daemon error", "This node provides read-only status; this action is not implemented.")
 	default:
 		return true
 	}
 }
 
-func (c *consoleStatus) sendRecent(session context.Context, conn *websocket.Conn, r *http.Request, id string) bool {
+func (c *consoleStatus) sendRecent(session context.Context, conn *websocket.Conn, r *http.Request, id string, previous *LogSnapshot, initial bool) bool {
 	ctx, cancel := context.WithTimeout(session, 3*time.Second)
 	defer cancel()
 	server, err := c.gateway.server(r.WithContext(ctx), id)
 	if err != nil {
 		return false
 	}
-	lines, err := c.gateway.provision.opts.Logs.Recent(ctx, server)
+	snapshot, err := c.gateway.provision.opts.Logs.Recent(ctx, server)
 	if session.Err() != nil {
 		return false
 	}
 	if err != nil {
-		return sendConsole(conn, "daemon error", "Recent game logs are unavailable.")
+		return !initial || sendConsole(conn, "daemon error", "Recent game logs are unavailable.")
 	}
+	lines := logDelta(*previous, snapshot)
+	*previous = snapshot
 	for _, line := range lines {
 		if session.Err() != nil || !sendConsole(conn, "console output", line) {
 			return false
