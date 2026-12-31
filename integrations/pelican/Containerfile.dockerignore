@@ -1,0 +1,14 @@
+**
+!go.mod
+!go.sum
+!api/
+!api/**
+!cmd/
+!cmd/pelican-adapter/
+!cmd/pelican-adapter/**
+!internal/
+!internal/pelican/
+!internal/pelican/**
+!integrations/
+!integrations/pelican/
+!integrations/pelican/Containerfile
