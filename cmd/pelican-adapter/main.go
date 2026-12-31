@@ -53,6 +53,9 @@ func run() error {
 		if err := json.Unmarshal([]byte(raw), &opts); err != nil {
 			return fmt.Errorf("read PELICAN_PROVISIONING JSON: %w", err)
 		}
+		if err := loadFileTargets(&opts); err != nil {
+			return err
+		}
 		logs := os.Getenv("PELICAN_CONSOLE_LOGS") == "true"
 		metrics := os.Getenv("PELICAN_CONSOLE_METRICS") == "true"
 		passwordsJSON := os.Getenv("PELICAN_RCON_PASSWORDS")
@@ -118,6 +121,21 @@ func run() error {
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return server.Shutdown(shutdown)
+	}
+	return nil
+}
+
+func loadFileTargets(opts *pelican.PilotOptions) error {
+	file := os.Getenv("PELICAN_FILE_TARGETS_FILE")
+	if file == "" {
+		return nil
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return errors.New("could not read file target configuration")
+	}
+	if err = json.Unmarshal(data, &opts.FileTargets); err != nil {
+		return errors.New("invalid file target configuration")
 	}
 	return nil
 }

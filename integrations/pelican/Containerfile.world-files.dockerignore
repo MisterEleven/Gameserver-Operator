@@ -1,0 +1,12 @@
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/pelican-world-files/
+!cmd/pelican-world-files/**
+!internal/
+!internal/worldfiles/
+!internal/worldfiles/**
+!integrations/
+!integrations/pelican/
+!integrations/pelican/Containerfile.world-files

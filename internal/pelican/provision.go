@@ -45,9 +45,10 @@ type PilotOptions struct {
 	// BrowserAudience enables read-only WebSocket status at the Panel's HTTPS node address.
 	BrowserAudience string
 	ObservedPower   bool
-	Commands        CommandRunner `json:"-"`
-	Logs            LogReader     `json:"-"`
-	Metrics         MetricsReader `json:"-"`
+	Commands        CommandRunner         `json:"-"`
+	Logs            LogReader             `json:"-"`
+	Metrics         MetricsReader         `json:"-"`
+	FileTargets     map[string]FileTarget `json:"-"`
 }
 
 func slotName(port int32) string { return fmt.Sprintf("pelican-port-%d", port) }
@@ -68,7 +69,7 @@ type Provisioner struct {
 func NewProvisioningGateway(kube client.Client, namespace, token string, opts PilotOptions) (http.Handler, *Provisioner, error) {
 	panel, err := url.Parse(opts.PanelURL)
 	ip, ipErr := netip.ParseAddr(opts.AllocationIP)
-	if err != nil || panel.Scheme != "https" || panel.Hostname() == "" || panel.User != nil || (panel.Path != "" && panel.Path != "/") || panel.RawQuery != "" || panel.Fragment != "" ||
+	if err != nil || panel.Scheme != httpsScheme || panel.Hostname() == "" || panel.User != nil || (panel.Path != "" && panel.Path != "/") || panel.RawQuery != "" || panel.Fragment != "" ||
 		!validNodeID.MatchString(opts.NodeID) || !canonicalUUID.MatchString(opts.EggUUID) || len(validation.IsDNS1123Subdomain(opts.Template)) != 0 || len(validation.IsDNS1123Subdomain(opts.StorageClass)) != 0 ||
 		ipErr != nil || !ip.Is4() || !ip.IsPrivate() || opts.NodePort < 30000 || opts.NodePort > 32767 {
 		return nil, nil, errors.New("invalid provisioning configuration: require HTTPS Panel, node ID, Egg UUID, template, storage class and private NodePort allocation")

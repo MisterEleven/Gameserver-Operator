@@ -41,7 +41,7 @@ type consoleMessage struct {
 
 func newConsoleStatus(g *gateway, audience string) (*consoleStatus, error) {
 	u, err := url.Parse(audience)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != httpsScheme || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("browser status requires the exact HTTPS node address as its audience")
 	}
 	return &consoleStatus{gateway: g, origin: strings.TrimSuffix(g.provision.opts.PanelURL, "/"), audience: audience, slots: make(chan struct{}, 32)}, nil

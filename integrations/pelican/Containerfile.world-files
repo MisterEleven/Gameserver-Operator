@@ -1,0 +1,13 @@
+FROM golang:1.26.4 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd/pelican-world-files/ cmd/pelican-world-files/
+COPY internal/worldfiles/ internal/worldfiles/
+RUN go test ./internal/worldfiles \
+    && CGO_ENABLED=0 go build -trimpath -o /out/pelican-world-files ./cmd/pelican-world-files
+
+FROM scratch
+COPY --from=build /out/pelican-world-files /pelican-world-files
+USER 65532:65532
+ENTRYPOINT ["/pelican-world-files"]

@@ -84,6 +84,16 @@ func newGateway(kube client.Client, namespace, token string, bindings map[string
 	mux.HandleFunc("GET /api/servers", g.list)
 	if provision != nil {
 		mux.HandleFunc("POST /api/servers", g.create)
+		if len(provision.opts.FileTargets) != 0 {
+			relay, err := newFileRelay(provision.opts.FileTargets)
+			if err != nil {
+				return nil, err
+			}
+			mux.HandleFunc("GET /api/servers/{id}/files/list", g.fileHandler(relay, "/list"))
+			mux.HandleFunc("GET /api/servers/{id}/files/contents", g.fileHandler(relay, "/contents"))
+			mux.HandleFunc("POST /api/servers/{id}/files/write", g.fileHandler(relay, "/write"))
+			mux.HandleFunc("POST /api/servers/{id}/files/create-directory", g.fileHandler(relay, "/create-directory"))
+		}
 	}
 	mux.HandleFunc("GET /api/servers/{id}", g.get)
 	mux.HandleFunc("POST /api/servers/{id}/power", g.power)

@@ -10,7 +10,7 @@ Reference: [Panel v1.0.1](https://github.com/pelican/panel/tree/v1.0.1) and [Win
 | Start, stop, restart, kill | `POST /api/servers/{uuid}/power` | Start, stop, and restart verified in stock Panel Playwright on the disposable node; target reused its PVC and the other server was unaffected. Kill unsupported |
 | Config sync, reinstall, removal | Server `/sync`, `/reinstall` and `DELETE` | Unsupported; removal must retain world data |
 | Console and live stats | Server `/ws` browser session and event stream | Stock Panel WSS status, bounded rolling logs, `list`/`say` commands, and measured CPU and memory verified with Playwright on the disposable node. Arbitrary commands, lossless log streaming, disk and network metrics unsupported |
-| Files and SFTP | Server `/files`, signed download/upload, separate SFTP listener | Unsupported |
+| Files and SFTP | Server `/files`, signed download/upload, separate SFTP listener | Local tests pass for gateway list/read/write/mkdir relay and key-authenticated read-only SFTP against a confined world runtime. No LOTR deployment or Panel browser acceptance yet; signed transfer, archive, deletion, SFTP writes, and native Panel SFTP authentication remain unsupported |
 | Backups and restores | Backup operations and remote completion callbacks | Unsupported through Panel; operator CSI backups are separate |
 | Transfers | Node/server transfer operations and remote callbacks | Unsupported |
 | Plugin | Catalog package and review | Pending |

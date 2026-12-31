@@ -5,12 +5,16 @@ RUN go mod download
 COPY api/ api/
 COPY cmd/pelican-adapter/ cmd/pelican-adapter/
 COPY internal/pelican/ internal/pelican/
-RUN go test ./internal/pelican ./cmd/pelican-adapter \
-    && CGO_ENABLED=0 go build -trimpath -o /out/pelican-adapter ./cmd/pelican-adapter
+COPY cmd/pelican-world-files/ cmd/pelican-world-files/
+COPY internal/worldfiles/ internal/worldfiles/
+RUN go test ./internal/pelican ./cmd/pelican-adapter ./internal/worldfiles ./cmd/pelican-world-files \
+    && CGO_ENABLED=0 go build -trimpath -o /out/pelican-adapter ./cmd/pelican-adapter \
+    && CGO_ENABLED=0 go build -trimpath -o /out/pelican-world-files ./cmd/pelican-world-files
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/pelican-adapter /pelican-adapter
+COPY --from=build /out/pelican-world-files /pelican-world-files
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/pelican-adapter"]

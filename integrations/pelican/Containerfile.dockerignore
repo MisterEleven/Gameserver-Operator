@@ -9,6 +9,10 @@
 !internal/
 !internal/pelican/
 !internal/pelican/**
+!cmd/pelican-world-files/
+!cmd/pelican-world-files/**
+!internal/worldfiles/
+!internal/worldfiles/**
 !integrations/
 !integrations/pelican/
 !integrations/pelican/Containerfile

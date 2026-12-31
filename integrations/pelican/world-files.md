@@ -1,0 +1,10 @@
+# Per-world file runtime
+
+`pelican-world-files` serves one dedicated world volume. It has no Kubernetes client, requires no service-account token, and does not run login shells or accept SSH forwarding. It is a tested building block, not a LOTR deployment manifest or a drop-in stock Wings SFTP replacement.
+
+- **Mount:** set `PELICAN_WORLD_ROOT` to the root of that game's PVC. Mount credentials separately, outside the world. Never put multiple worlds, host paths, device mounts, or the service-account directory inside this root. Use an unprivileged UID compatible with the volume's ownership. For RWO, coordinate placement and ownership with the game runtime; do not attach the same writable claim to a second node.
+- **HTTP:** set `PELICAN_FILE_HTTP_ADDR`, `PELICAN_FILE_TLS_CERT`, `PELICAN_FILE_TLS_KEY`, and `PELICAN_FILE_TOKEN_FILE` (raw bearer token, at least 32 characters, no newline). Use a trusted certificate and permit only the node adapter to connect. The optional adapter config `PELICAN_FILE_TARGETS_FILE` maps a Panel server UUID to `{ "URL": "https://<world endpoint>", "Token": "<world bearer token>", "ServerUID": "<GameServer UID>" }`. Mount this config from a Secret; do not use URLs or credentials supplied by Panel users.
+- **SFTP:** set `PELICAN_FILE_SFTP_ADDR`, `PELICAN_FILE_SSH_HOST_KEY`, `PELICAN_FILE_SFTP_USER`, and `PELICAN_FILE_SFTP_AUTHORIZED_KEY` (one authorized public key). Clients must verify the pinned host key. This listener intentionally does not accept Panel passwords and allows only listing and downloads. Do not expose it publicly.
+- **Limits:** HTTP file reads and atomic file replacements are bounded to 8 MiB and listing to 2,048 entries. The SFTP transport is read-only and supports larger downloads. No signed upload/download, archives, recursive delete, SFTP writes, or stock Panel SFTP authentication yet.
+
+Build the runtime with `docker build -f integrations/pelican/Containerfile.world-files .`. Local acceptance uses real HTTPS forwarding and SSH/SFTP clients in tests. A disposable live deployment, fresh browser Files acceptance, and testing access while the game is stopped are still required.
