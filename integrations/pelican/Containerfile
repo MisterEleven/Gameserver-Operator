@@ -1,0 +1,16 @@
+FROM golang:1.26.4 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY api/ api/
+COPY cmd/pelican-adapter/ cmd/pelican-adapter/
+COPY internal/pelican/ internal/pelican/
+RUN go test ./internal/pelican ./cmd/pelican-adapter \
+    && CGO_ENABLED=0 go build -trimpath -o /out/pelican-adapter ./cmd/pelican-adapter
+
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/pelican-adapter /pelican-adapter
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/pelican-adapter"]

@@ -1,0 +1,140 @@
+# LOTR pilot overlay: reference a separately managed node Secret and a pinned image before sync.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pelican-provision-test
+  namespace: pelican-pilot
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: pelican-provision-test
+  namespace: pelican-pilot
+spec:
+  hard:
+    count/gameservers.gameserver.feddern.dev: '2'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pelican-provision-test
+  namespace: pelican-pilot
+rules:
+  - apiGroups: [gameserver.feddern.dev]
+    resources: [gameservers]
+    verbs: [create]
+  - apiGroups: [gameserver.feddern.dev]
+    resources: [gameservers]
+    resourceNames: [pelican-provisioned]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pelican-provision-test
+  namespace: pelican-pilot
+subjects:
+  - kind: ServiceAccount
+    name: pelican-provision-test
+    namespace: pelican-pilot
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pelican-provision-test
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: pelican-provision-test
+  namespace: pelican-pilot
+spec:
+  podSelector:
+    matchLabels:
+      app: pelican-provision-test
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: pelican-panel
+          podSelector:
+            matchLabels:
+              app: pelican-panel
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pelican-provision-test
+  namespace: pelican-pilot
+spec:
+  selector:
+    app: pelican-provision-test
+    component: durable-adapter
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pelican-provision-test
+  namespace: pelican-pilot
+spec:
+  # Set to one only after pinning a real image and configuring its pull Secret.
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: pelican-provision-test
+      component: durable-adapter
+  template:
+    metadata:
+      labels:
+        app: pelican-provision-test
+        component: durable-adapter
+    spec:
+      serviceAccountName: pelican-provision-test
+      imagePullSecrets:
+        - name: pelican-adapter-ghcr-pull
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: adapter
+          image: localhost/pelican-adapter:unpublished
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PILOT_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: PELICAN_NODE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: pelican-provision-test
+                  key: PELICAN_NODE_TOKEN
+            - name: PELICAN_PROVISIONING
+              valueFrom:
+                secretKeyRef:
+                  name: pelican-provision-test
+                  key: PELICAN_PROVISIONING
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
