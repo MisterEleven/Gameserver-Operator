@@ -20,7 +20,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/timofeddern/gameserver/api/v1alpha1"
@@ -138,15 +137,19 @@ func (*gateway) system(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *gateway) server(r *http.Request, id string) (*api.GameServer, error) {
+	return g.lookup(r.Context(), id)
+}
+
+func (g *gateway) lookup(ctx context.Context, id string) (*api.GameServer, error) {
 	binding, ok := g.bindings[id]
 	if !ok {
 		if g.provision != nil && canonicalUUID.MatchString(id) {
-			return g.provision.lookup(r.Context(), id)
+			return g.provision.lookup(ctx, id)
 		}
 		return nil, errUnbound
 	}
 	server := new(api.GameServer)
-	if err := g.client.Get(r.Context(), client.ObjectKey{Namespace: g.namespace, Name: binding.Name}, server); err != nil {
+	if err := g.client.Get(ctx, client.ObjectKey{Namespace: g.namespace, Name: binding.Name}, server); err != nil {
 		return nil, err
 	}
 	if server.UID != binding.UID || !server.DeletionTimestamp.IsZero() {
@@ -193,7 +196,7 @@ func (g *gateway) list(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, server := range servers {
-			states = append(states, state(server.Annotations[panelUUID], server))
+			states = append(states, g.observedState(r.Context(), server.Annotations[panelUUID], server))
 		}
 	}
 	for _, id := range g.ids {
@@ -205,7 +208,7 @@ func (g *gateway) list(w http.ResponseWriter, r *http.Request) {
 			writeBackendError(w, err)
 			return
 		}
-		states = append(states, state(id, server))
+		states = append(states, g.observedState(r.Context(), id, server))
 	}
 	writeJSON(w, http.StatusOK, states)
 }
@@ -217,7 +220,7 @@ func (g *gateway) get(w http.ResponseWriter, r *http.Request) {
 		writeBackendError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, state(id, server))
+	writeJSON(w, http.StatusOK, g.observedState(r.Context(), id, server))
 }
 
 func (g *gateway) power(w http.ResponseWriter, r *http.Request) {
@@ -228,23 +231,15 @@ func (g *gateway) power(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid power request.")
 		return
 	}
-	if body.Action != "start" && body.Action != actionStop {
-		writeError(w, http.StatusNotImplemented, "Only start and stop are supported.")
+	err := g.requestPower(r.Context(), r.PathValue("id"), body.Action)
+	if errors.Is(err, errPowerTransition) {
+		writeError(w, http.StatusConflict, "Wait for the server to finish stopping.")
 		return
 	}
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		server, err := g.server(r, r.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		suspend := body.Action == actionStop
-		if server.Spec.Suspend == suspend {
-			return nil
-		}
-		before := server.DeepCopy()
-		server.Spec.Suspend = suspend
-		return g.client.Patch(r.Context(), server, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	})
+	if errors.Is(err, errPowerUnsupported) {
+		writeError(w, http.StatusNotImplemented, "Power action not supported on this node.")
+		return
+	}
 	if err != nil {
 		writeBackendError(w, err)
 		return

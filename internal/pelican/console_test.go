@@ -100,7 +100,7 @@ func TestBrowserStatusStream(t *testing.T) {
 			if err = conn.ReadJSON(&msg); err != nil || msg.Event != "status" || len(msg.Args) != 1 || msg.Args[0] != stateRunning {
 				t.Fatalf("status stream: %v, %+v", err, msg)
 			}
-			if err = conn.WriteJSON(consoleMessage{Event: "set state", Args: []string{actionStop}}); err != nil {
+			if err = conn.WriteJSON(consoleMessage{Event: eventPower, Args: []string{actionStop}}); err != nil {
 				t.Fatal(err)
 			}
 			if err = conn.ReadJSON(&msg); err != nil || msg.Event != eventError {

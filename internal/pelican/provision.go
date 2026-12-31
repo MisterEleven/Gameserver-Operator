@@ -29,6 +29,8 @@ const (
 	panelUUID       = "gameserver.feddern.dev/pelican-uuid"
 	panelNode       = "gameserver.feddern.dev/pelican-node"
 	installReported = "gameserver.feddern.dev/pelican-install-reported"
+	installFailed   = "gameserver.feddern.dev/pelican-install-failed"
+	installDeadline = 15 * time.Minute
 	provisionName   = "pelican-provisioned"
 )
 
@@ -42,6 +44,7 @@ type PilotOptions struct {
 	AdditionalNodePorts []int32
 	// BrowserAudience enables read-only WebSocket status at the Panel's HTTPS node address.
 	BrowserAudience string
+	ObservedPower   bool
 	Commands        CommandRunner `json:"-"`
 	Logs            LogReader     `json:"-"`
 	Metrics         MetricsReader `json:"-"`
@@ -254,6 +257,11 @@ func (p *Provisioner) Run(ctx context.Context) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	for {
+		if p.opts.ObservedPower {
+			if err := p.advanceRestarts(ctx); err != nil && ctx.Err() == nil {
+				log.Printf("Pelican restart not advanced: %v", err)
+			}
+		}
 		if err := p.report(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("Pelican install status not delivered: %v", err)
 		}
@@ -280,13 +288,27 @@ func (p *Provisioner) report(ctx context.Context) error {
 }
 
 func (p *Provisioner) reportServer(ctx context.Context, server *api.GameServer) error {
-	if server.Annotations[installReported] == "true" || server.Generation != server.Status.ObservedGeneration || server.Status.Phase != api.PhaseReady {
+	if server.Annotations[installReported] == annotationTrue {
 		return nil
 	}
-	if err := p.remote(ctx, http.MethodPost, server.Annotations[panelUUID], "install", []byte(`{"successful":true,"reinstall":false}`), nil); err != nil {
+	success := server.Annotations[installFailed] != annotationTrue && server.Generation == server.Status.ObservedGeneration && server.Status.Phase == api.PhaseReady
+	if !success && server.Annotations[installFailed] != annotationTrue {
+		if server.CreationTimestamp.IsZero() || time.Since(server.CreationTimestamp.Time) < installDeadline {
+			return nil
+		}
+		before := server.DeepCopy()
+		server.Annotations[installFailed] = annotationTrue
+		// Hold the failed slot and its data for diagnosis; never recycle it automatically.
+		server.Spec.Suspend = true
+		if err := p.kube.Patch(ctx, server, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+			return err
+		}
+	}
+	payload := fmt.Appendf(nil, `{"successful":%t,"reinstall":false}`, success)
+	if err := p.remote(ctx, http.MethodPost, server.Annotations[panelUUID], "install", payload, nil); err != nil {
 		return err
 	}
 	before := server.DeepCopy()
-	server.Annotations[installReported] = "true"
+	server.Annotations[installReported] = annotationTrue
 	return p.kube.Patch(ctx, server, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }

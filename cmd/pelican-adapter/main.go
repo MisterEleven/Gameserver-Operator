@@ -56,8 +56,8 @@ func run() error {
 		logs := os.Getenv("PELICAN_CONSOLE_LOGS") == "true"
 		metrics := os.Getenv("PELICAN_CONSOLE_METRICS") == "true"
 		passwordsJSON := os.Getenv("PELICAN_RCON_PASSWORDS")
-		if logs || metrics || passwordsJSON != "" {
-			if opts.BrowserAudience == "" {
+		if logs || metrics || passwordsJSON != "" || opts.ObservedPower {
+			if (logs || metrics || passwordsJSON != "") && opts.BrowserAudience == "" {
 				return errors.New("console runtime features require browser status configuration")
 			}
 			if err := appsv1.AddToScheme(scheme); err != nil {

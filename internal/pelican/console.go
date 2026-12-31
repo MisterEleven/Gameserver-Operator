@@ -136,7 +136,11 @@ func (c *consoleStatus) stream(ctx context.Context, conn *websocket.Conn, r *htt
 		case <-done:
 			return
 		case msg := <-inbound:
-			if msg.Event == eventCommand && c.gateway.provision.opts.Commands != nil {
+			if msg.Event == eventPower && c.gateway.provision.opts.ObservedPower {
+				if !c.sendPower(ctx, conn, id, claims, msg.Args) {
+					return
+				}
+			} else if msg.Event == eventCommand && c.gateway.provision.opts.Commands != nil {
 				if !c.sendGameCommand(ctx, conn, r, id, claims, msg.Args) {
 					return
 				}
@@ -171,6 +175,25 @@ func (c *consoleStatus) stream(ctx context.Context, conn *websocket.Conn, r *htt
 			}
 		}
 	}
+}
+
+func (c *consoleStatus) sendPower(session context.Context, conn *websocket.Conn, id string, claims *consoleClaims, args []string) bool {
+	if session.Err() != nil {
+		return false
+	}
+	if len(args) != 1 {
+		return sendConsole(conn, eventError, "Invalid power action.")
+	}
+	permission := map[string]string{actionStart: "control.start", actionStop: "control.stop", actionRestart: "control.restart"}[args[0]]
+	if permission == "" || (!hasWord(claims.Permissions, permission) && !hasWord(claims.Permissions, "*")) {
+		return sendConsole(conn, eventError, "Power action not authorized or supported.")
+	}
+	ctx, cancel := context.WithTimeout(session, 3*time.Second)
+	defer cancel()
+	if err := c.gateway.requestPower(ctx, id, args[0]); err != nil {
+		return sendConsole(conn, eventError, "Could not request power action.")
+	}
+	return true
 }
 
 func (c *consoleStatus) sendMetrics(session context.Context, conn *websocket.Conn, r *http.Request, id string, previous *GameMetrics) bool {
@@ -230,7 +253,7 @@ func (c *consoleStatus) sendGameCommand(session context.Context, conn *websocket
 
 func handleMessage(conn *websocket.Conn, event string) bool {
 	switch event {
-	case "send logs", eventCommand, "set state":
+	case "send logs", eventCommand, eventPower:
 		return sendConsole(conn, eventError, "This node provides read-only status; this action is not implemented.")
 	default:
 		return true
@@ -268,7 +291,7 @@ func (c *consoleStatus) readState(r *http.Request, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return state(id, server).State, nil
+	return c.gateway.observedState(ctx, id, server).State, nil
 }
 
 func sendConsole(conn *websocket.Conn, event string, args ...string) bool {
