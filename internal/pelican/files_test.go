@@ -12,6 +12,8 @@ import (
 	api "github.com/timofeddern/gameserver/api/v1alpha1"
 )
 
+const testFileNode = "fileNode"
+
 func TestFileRelayUsesOnlyBoundWorld(t *testing.T) {
 	const worldUID = "test-world"
 	const worldToken = "world-test-token-01234567890123456789"
@@ -28,9 +30,9 @@ func TestFileRelayUsesOnlyBoundWorld(t *testing.T) {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	server := &api.GameServer{ObjectMeta: metav1.ObjectMeta{Name: provisionName, Namespace: testNamespace, UID: worldUID, Annotations: map[string]string{panelUUID: pilotID, panelNode: "fileNode"}}, Spec: api.GameServerSpec{TemplateRef: api.TemplateRef{Name: testTemplate}}}
+	server := &api.GameServer{ObjectMeta: metav1.ObjectMeta{Name: provisionName, Namespace: testNamespace, UID: worldUID, Annotations: map[string]string{panelUUID: pilotID, panelNode: testFileNode}}, Spec: api.GameServerSpec{TemplateRef: api.TemplateRef{Name: testTemplate}}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(server).Build()
-	p := &Provisioner{kube: kube, namespace: testNamespace, nodeID: "fileNode", opts: PilotOptions{Template: testTemplate}, slotNames: []string{provisionName}}
+	p := &Provisioner{kube: kube, namespace: testNamespace, nodeID: testFileNode, opts: PilotOptions{Template: testTemplate}, slotNames: []string{provisionName}}
 	g := gateway{client: kube, namespace: testNamespace, provision: p}
 	relay, err := newFileRelay(map[string]FileTarget{pilotID: {URL: upstream.URL, Token: worldToken, ServerUID: worldUID}, "00000000-1111-2222-3333-444444444444": {URL: upstream.URL, Token: worldToken, ServerUID: worldUID}})
 	if err != nil {

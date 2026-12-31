@@ -70,7 +70,7 @@ func newGateway(kube client.Client, namespace, token string, bindings map[string
 	}
 	slices.Sort(g.ids)
 
-	var browserMux *http.ServeMux
+	var browserMux, transferMux *http.ServeMux
 	if provision != nil && provision.opts.BrowserAudience != "" {
 		browser, err := newConsoleStatus(&g, provision.opts.BrowserAudience)
 		if err != nil {
@@ -93,6 +93,9 @@ func newGateway(kube client.Client, namespace, token string, bindings map[string
 			mux.HandleFunc("GET /api/servers/{id}/files/contents", g.fileHandler(relay, "/contents"))
 			mux.HandleFunc("POST /api/servers/{id}/files/write", g.fileHandler(relay, "/write"))
 			mux.HandleFunc("POST /api/servers/{id}/files/create-directory", g.fileHandler(relay, "/create-directory"))
+			if browserMux != nil {
+				transferMux = (&fileTransfers{gateway: &g, relay: relay, origin: strings.TrimSuffix(provision.opts.PanelURL, "/"), audience: provision.opts.BrowserAudience}).routes()
+			}
 		}
 	}
 	mux.HandleFunc("GET /api/servers/{id}", g.get)
@@ -131,6 +134,12 @@ func newGateway(kube client.Client, namespace, token string, bindings map[string
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
+		if transferMux != nil {
+			if _, pattern := transferMux.Handler(r); pattern != "" {
+				transferMux.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+		}
 		handler.ServeHTTP(w, r.WithContext(ctx))
 	}), nil
 }
