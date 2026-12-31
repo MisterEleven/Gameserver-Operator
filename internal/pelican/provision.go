@@ -42,6 +42,7 @@ type PilotOptions struct {
 	AdditionalNodePorts []int32
 	// BrowserAudience enables read-only WebSocket status at the Panel's HTTPS node address.
 	BrowserAudience string
+	Logs            LogReader `json:"-"`
 }
 
 func slotName(port int32) string { return fmt.Sprintf("pelican-port-%d", port) }
@@ -185,7 +186,7 @@ func (g *gateway) create(w http.ResponseWriter, r *http.Request) {
 		Config:         map[string]string{"type": "VANILLA", "version": "1.21.1", "memory": "1G", "view-distance": "4", "simulation-distance": "4", "motd": "Pelican provisioned pilot"},
 		Storage:        api.StorageOverride{ClassName: p.opts.StorageClass, Size: "5Gi"},
 		Resources:      core.ResourceRequirements{Requests: core.ResourceList{core.ResourceCPU: resource.MustParse("250m"), core.ResourceMemory: resource.MustParse("1536Mi")}, Limits: core.ResourceList{core.ResourceCPU: resource.MustParse("2"), core.ResourceMemory: resource.MustParse("2Gi")}},
-		ExposeOverride: []api.ExposureOverride{{PortName: "game", ExposeAs: "NodePort", NodePort: port}},
+		ExposeOverride: []api.ExposureOverride{{PortName: gameContainer, ExposeAs: "NodePort", NodePort: port}},
 		EnvOverride:    []core.EnvVar{{Name: "ENABLE_RCON", Value: "false"}},
 	}}
 	if err := p.kube.Create(r.Context(), server); err != nil {

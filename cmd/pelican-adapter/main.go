@@ -12,7 +12,10 @@ import (
 	"syscall"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -48,6 +51,22 @@ func run() error {
 		var opts pelican.PilotOptions
 		if err := json.Unmarshal([]byte(raw), &opts); err != nil {
 			return fmt.Errorf("read PELICAN_PROVISIONING JSON: %w", err)
+		}
+		if os.Getenv("PELICAN_CONSOLE_LOGS") == "true" {
+			if opts.BrowserAudience == "" {
+				return errors.New("console logs require browser status configuration")
+			}
+			if err := appsv1.AddToScheme(scheme); err != nil {
+				return err
+			}
+			if err := corev1.AddToScheme(scheme); err != nil {
+				return err
+			}
+			pods, err := typedcore.NewForConfig(cfg)
+			if err != nil {
+				return err
+			}
+			opts.Logs = pelican.PodLogs{Client: kube, Pods: pods}
 		}
 		var worker *pelican.Provisioner
 		handler, worker, err = pelican.NewProvisioningGateway(kube, namespace, token, opts)

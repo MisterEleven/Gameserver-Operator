@@ -125,10 +125,8 @@ func (c *consoleStatus) serve(w http.ResponseWriter, r *http.Request) {
 		case <-done:
 			return
 		case msg := <-inbound:
-			if msg.Event == "send logs" || msg.Event == "send command" || msg.Event == "set state" {
-				if !sendConsole(conn, "daemon error", "This node provides read-only status; this action is not implemented.") {
-					return
-				}
+			if !c.handleMessage(ctx, conn, r, id, msg.Event) {
+				return
 			}
 		case <-ticker.C:
 			current, err := c.readState(r, id)
@@ -143,6 +141,42 @@ func (c *consoleStatus) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (c *consoleStatus) handleMessage(ctx context.Context, conn *websocket.Conn, r *http.Request, id, event string) bool {
+	switch event {
+	case "send logs":
+		if c.gateway.provision.opts.Logs != nil {
+			return c.sendRecent(ctx, conn, r, id)
+		}
+		fallthrough
+	case "send command", "set state":
+		return sendConsole(conn, "daemon error", "This node provides read-only status; this action is not implemented.")
+	default:
+		return true
+	}
+}
+
+func (c *consoleStatus) sendRecent(session context.Context, conn *websocket.Conn, r *http.Request, id string) bool {
+	ctx, cancel := context.WithTimeout(session, 3*time.Second)
+	defer cancel()
+	server, err := c.gateway.server(r.WithContext(ctx), id)
+	if err != nil {
+		return false
+	}
+	lines, err := c.gateway.provision.opts.Logs.Recent(ctx, server)
+	if session.Err() != nil {
+		return false
+	}
+	if err != nil {
+		return sendConsole(conn, "daemon error", "Recent game logs are unavailable.")
+	}
+	for _, line := range lines {
+		if session.Err() != nil || !sendConsole(conn, "console output", line) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *consoleStatus) readState(r *http.Request, id string) (string, error) {

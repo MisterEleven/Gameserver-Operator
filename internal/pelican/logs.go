@@ -1,0 +1,96 @@
+package pelican
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	api "github.com/timofeddern/gameserver/api/v1alpha1"
+)
+
+const gameContainer = "game"
+
+// LogReader returns a bounded snapshot of a verified game container's logs.
+type LogReader interface {
+	Recent(context.Context, *api.GameServer) ([]string, error)
+}
+
+// PodLogs checks the complete GameServer -> Deployment -> ReplicaSet -> Pod ownership chain.
+type PodLogs struct {
+	Client client.Client
+	Pods   typedcore.CoreV1Interface
+}
+
+func controlledBy(obj metav1.Object, parent metav1.Object, kind string) bool {
+	ref := metav1.GetControllerOf(obj)
+	return ref != nil && parent.GetUID() != "" && ref.UID == parent.GetUID() && ref.Name == parent.GetName() && ref.Kind == kind
+}
+
+func (l PodLogs) Recent(ctx context.Context, server *api.GameServer) ([]string, error) {
+	if l.Client == nil || l.Pods == nil || server.UID == "" || server.Spec.Suspend || !server.DeletionTimestamp.IsZero() {
+		return nil, errors.New("game logs unavailable")
+	}
+	dep := new(appsv1.Deployment)
+	if err := l.Client.Get(ctx, client.ObjectKeyFromObject(server), dep); err != nil {
+		return nil, err
+	}
+	if !controlledBy(dep, server, "GameServer") || !dep.DeletionTimestamp.IsZero() {
+		return nil, errors.New("game deployment binding is invalid")
+	}
+	pods := new(corev1.PodList)
+	if err := l.Client.List(ctx, pods, client.InNamespace(server.Namespace), client.MatchingLabels{"app.kubernetes.io/name": "gameserver", "app.kubernetes.io/instance": server.Name}, client.Limit(10)); err != nil {
+		return nil, err
+	}
+	if pods.Continue != "" {
+		return nil, errors.New("too many candidate game pods")
+	}
+	var selected *corev1.Pod
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		ref := metav1.GetControllerOf(pod)
+		if pod.UID == "" || pod.Status.Phase != corev1.PodRunning || !pod.DeletionTimestamp.IsZero() || ref == nil || ref.Kind != "ReplicaSet" {
+			continue
+		}
+		rs := new(appsv1.ReplicaSet)
+		if err := l.Client.Get(ctx, client.ObjectKey{Namespace: server.Namespace, Name: ref.Name}, rs); err != nil {
+			return nil, err
+		}
+		if !controlledBy(pod, rs, "ReplicaSet") || !controlledBy(rs, dep, "Deployment") {
+			continue
+		}
+		if selected != nil {
+			return nil, errors.New("game pods are transitioning")
+		}
+		selected = pod
+	}
+	if selected == nil {
+		return nil, errors.New("owned running game pod not found")
+	}
+	lines, limit := int64(50), int64(16*1024)
+	data, err := l.Pods.Pods(server.Namespace).GetLogs(selected.Name, &corev1.PodLogOptions{Container: gameContainer, TailLines: &lines, LimitBytes: &limit}).DoRaw(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("log response exceeded limit")
+	}
+	// The logs API is name-addressed: discard the result if the pod changed while reading.
+	current := new(corev1.Pod)
+	if err := l.Client.Get(ctx, client.ObjectKeyFromObject(selected), current); err != nil {
+		return nil, err
+	}
+	if current.UID != selected.UID || !current.DeletionTimestamp.IsZero() {
+		return nil, errors.New("game pod changed during log read")
+	}
+	text := strings.TrimRight(string(data), "\r\n")
+	if text == "" {
+		return nil, nil
+	}
+	return strings.Split(text, "\n"), nil
+}

@@ -1,0 +1,16 @@
+# Optional, disabled unless PELICAN_CONSOLE_LOGS=true. Bind only to the adapter
+# in a namespace dedicated to this node's disposable game workloads.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pelican-console-logs
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get]
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [get, list]
+  - apiGroups: ['']
+    resources: [pods/log]
+    verbs: [get]
